@@ -11,7 +11,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: node --check scripts/main.mjs && node --test tests/*.test.mjs
+      - run: node --check scripts/main.mjs && node --check scripts/main-1.0.1.mjs && node --test tests/*.test.mjs
       - name: Verify installable ZIP
         run: |
           python3 - <<'PY'
@@ -20,6 +20,6 @@ jobs:
           p=m["download"].split("/main/")[-1]
           with zipfile.ZipFile(p) as z:
               assert z.testzip() is None
-              for name in ["module.json","scripts/main.mjs","README.md","tests/module.test.mjs"]:
+              for name in ["module.json","scripts/main.mjs","scripts/main-1.0.1.mjs","README.md","tests/module.test.mjs"]:
                   assert z.read(name)==pathlib.Path(name).read_bytes(), name
           PY

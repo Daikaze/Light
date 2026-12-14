@@ -1,13 +1,13 @@
 const ID = 'averis-classic-icons';
-const DEFAULT = {lights:true, sounds:true, size:32, color:'#ffffff', background:true, opacity:1};
+const DEFAULT = {lights:true, sounds:true, size:32, color:'#ffffff', nativeBackground:false, opacity:1};
 const records = new Map();
-const textures = new Map();
-let timer, frame = 0, warned = false, generation = 0;
+let failed=new WeakSet();
+let timer, frame = 0, warned = false;
 
 export function normalise(options={}) {
   const number = (v, lo, hi, fallback) => Number.isFinite(Number(v)) ? Math.max(lo,Math.min(hi,Number(v))) : fallback;
   const color = /^#[0-9a-f]{6}$/i.test(options.color??'') ? options.color : DEFAULT.color;
-  return {lights:options.lights!==false,sounds:options.sounds!==false,size:number(options.size??32,16,96,32),color,background:options.background!==false,opacity:number(options.opacity??1,.25,1,1)};
+  return {lights:options.lights!==false,sounds:options.sounds!==false,size:number(options.size??32,16,96,32),color,nativeBackground:options.nativeBackground===true,opacity:number(options.opacity??1,.25,1,1)};
 }
 export function translateHandle(object) {
   const handles=object?.controls?.handles;
@@ -27,87 +27,89 @@ function settings() {
 function iconKey(object,kind) {
   return kind==='light' ? (object.document?.hidden?'lightOff':'light') : (object.document?.hidden?'soundOff':'sound');
 }
-function requestTexture(key) {
-  if(textures.has(key)) return textures.get(key);
-  textures.set(key,null);
-  const src=globalThis.CONFIG?.controlIcons?.[key];
-  const loader=globalThis.foundry?.canvas?.loadTexture;
-  if(src&&loader){
-    const epoch=generation;
-    Promise.resolve().then(()=>loader(src)).then(texture=>{
-      if(epoch!==generation)return;
-      if(texture?.baseTexture||texture?.source){textures.set(key,texture);schedule();}
-    }).catch(()=>{});
-  }
-  return null;
+// Use the very same native ControlIcon class and built-in textures as Foundry.
+export function nativeIconOptions(key,config,icons,borderColor){
+  if(!icons?.[key])return null;
+  return {texture:icons[key],size:32,tint:parseInt(config.color.slice(1),16),...(borderColor==null?{}:{borderColor})};
 }
-function rounded(g,x,y,w,h,r,fill,border) {
-  if(typeof g.beginFill==='function') {
-    if(border!==undefined)g.lineStyle(1.3,border,1);
-    g.beginFill(fill,1).drawRoundedRect(x,y,w,h,r).endFill();g.lineStyle(0);
-  } else {
-    g.roundRect(x,y,w,h,r).fill(fill);if(border!==undefined)g.stroke({width:1.3,color:border});
-  }
+export function nativeAppearance(icon,{background,highlight,opacity}){
+  if(icon.bg)icon.bg.visible=background;
+  if(icon.border)icon.border.visible=highlight;
+  if(icon.tooltip)icon.tooltip.visible=false;
+  icon.alpha=opacity;
 }
-function line(g,points,color,width=2) {
-  if(typeof g.lineStyle==='function')g.lineStyle(width,color,1);
-  g.moveTo(points[0][0],points[0][1]);for(const p of points.slice(1))g.lineTo(...p);
-  if(typeof g.lineStyle!=='function')g.stroke({width,color});
-}
-function circle(g,x,y,r,color) {
-  if(typeof g.lineStyle==='function')g.lineStyle(2,color,1).drawCircle(x,y,r).lineStyle(0);
-  else g.circle(x,y,r).stroke({width:2,color});
-}
-function fallbackGlyph(kind,off,color) {
-  const g=new PIXI.Graphics();
-  if(kind==='light'){
-    circle(g,0,-4,6,color);line(g,[[-3,1],[-3,6],[3,6],[3,1]],color);
-    line(g,[[-3,9],[3,9]],color);line(g,[[0,-15],[0,-12]],color);line(g,[[-11,-8],[-8,-7]],color);line(g,[[11,-8],[8,-7]],color);
-  }else{
-    line(g,[[-11,-4],[-6,-4],[1,-10],[1,10],[-6,4],[-11,4],[-11,-4]],color);
-    if(!off){line(g,[[5,-5],[8,0],[5,5]],color);line(g,[[9,-9],[13,0],[9,9]],color);}
-  }
-  if(off)line(g,[[-11,11],[11,-11]],0xf26a6a,2.4);
-  return g;
-}
-function createOverlay(key,kind,config,texture) {
-  const group=new PIXI.Container();
-  group.name=ID;group.eventMode='none';group.interactiveChildren=false;
-  const color=parseInt(config.color.slice(1),16),off=key.endsWith('Off');
-  if(config.background){const bg=new PIXI.Graphics();rounded(bg,-16,-16,32,32,4,0x151515,off?0xc76565:0xc2bdb3);group.addChild(bg);}
-  if(texture){
-    const sprite=new PIXI.Sprite(texture);sprite.anchor.set(.5);const ratio=24/Math.max(texture.width||24,texture.height||24);sprite.scale.set(ratio);sprite.tint=color;group.addChild(sprite);
-  }else group.addChild(fallbackGlyph(kind,off,color));
-  group.alpha=config.opacity;
-  return group;
+function destroyIcon(icon){
+  if(icon&&!icon.destroyed)icon.destroy({children:true,texture:false,baseTexture:false,textureSource:false});
 }
 function removeRecord(handle) {
   const rec=records.get(handle);if(!rec)return;
-  if(!handle.destroyed&&handle.hitArea===rec.hitArea)handle.hitArea=rec.originalHitArea;
-  if(!rec.overlay.destroyed){rec.overlay.parent?.removeChild(rec.overlay);rec.overlay.destroy({children:true,texture:false,baseTexture:false,textureSource:false});}
   records.delete(handle);
+  if(!handle.destroyed){
+    if(handle.hitArea===rec.hitArea)handle.hitArea=rec.originalHitArea;
+    if(rec.hidden&&handle.alpha===0)handle.alpha=rec.originalAlpha;
+  }
+  if(!rec.overlay.destroyed){
+    rec.overlay.parent?.removeChild(rec.overlay);
+    // A native asynchronous draw can still be in progress. It owns its icon until it finishes.
+    if(rec.drawing&&rec.icon?.parent===rec.overlay)rec.overlay.removeChild(rec.icon);
+    rec.overlay.destroy({children:true,texture:false,baseTexture:false,textureSource:false});
+  }
+}
+function createRecord(h,key,config,signature,object){
+  const ControlIcon=globalThis.foundry?.canvas?.containers?.ControlIcon;
+  const options=nativeIconOptions(key,config,globalThis.CONFIG?.controlIcons,globalThis.CONFIG?.Canvas?.dispositionColors?.CONTROLLED);
+  if(!ControlIcon||!options||!h.parent)return null;
+  const overlay=new PIXI.Container();
+  overlay.name=ID;overlay.eventMode='none';overlay.interactiveChildren=false;overlay.visible=false;
+  const icon=new ControlIcon(options);icon.eventMode='none';icon.interactiveChildren=false;
+  overlay.addChild(icon);h.parent.addChild(overlay);
+  const rec={overlay,icon,signature,originalHitArea:h.hitArea,hitArea:null,originalAlpha:h.alpha,hidden:false,drawing:true,ready:false};
+  records.set(h,rec);
+  Promise.resolve().then(()=>icon.draw()).then(()=>{
+    rec.drawing=false;
+    if(records.get(h)!==rec||h.destroyed||overlay.destroyed){destroyIcon(icon);return;}
+    if(!icon.icon)throw Error('Native ControlIcon has no sprite');
+    // Native sprite bounds can be top-left or centered; center actual glyph on handle.
+    const b=icon.icon.getBounds();
+    const center=overlay.toLocal(new PIXI.Point(b.x+b.width/2,b.y+b.height/2));
+    icon.position.set(icon.x-center.x,icon.y-center.y);
+    rec.ready=true;schedule();
+  }).catch(error=>{
+    rec.drawing=false;
+    if(records.get(h)===rec)removeRecord(h);else destroyIcon(icon);
+    failed.add(h);
+    if(!warned){warned=true;console.warn(ID,'Native icon could not be drawn; original handle retained.',error);}
+  });
+  return rec;
 }
 function clear() {for(const h of [...records.keys()])removeRecord(h);}
 function visibleHandle(h) {return h&&!h.destroyed&&h.visible!==false&&h.renderable!==false&&h.worldVisible!==false;}
 function apply(object,kind,config,seen){
   const h=translateHandle(object);
-  if(!visibleHandle(h)||object.destroyed||object.visible===false)return;
+  if(!visibleHandle(h)||!h.parent||object.destroyed||object.visible===false)return;
   seen.add(h);
-  const key=iconKey(object,kind),texture=requestTexture(key);
-  const signature=JSON.stringify([key,config.color,config.background,config.opacity,Boolean(texture)]);
+  if(failed.has(h))return;
+  const key=iconKey(object,kind),signature=JSON.stringify([key,config.color]);
   let rec=records.get(h);
-  if(rec&&(rec.signature!==signature||rec.overlay.destroyed||rec.overlay.parent!==h)){removeRecord(h);rec=null;}
-  if(!rec){
-    const overlay=createOverlay(key,kind,config,texture);
-    h.addChild(overlay);rec={overlay,signature,originalHitArea:h.hitArea,hitArea:null};records.set(h,rec);
-  }
-  // A fixed screen-space size remains readable at distant zoom levels.
-  const origin=h.toGlobal(new PIXI.Point(0,0));const unit=h.toGlobal(new PIXI.Point(1,0));
-  const scale=Math.hypot(unit.x-origin.x,unit.y-origin.y)||1;
-  const size=localScale(config.size,scale);
-  rec.overlay.scale.set(size);rec.overlay.rotation=-Math.atan2(unit.y-origin.y,unit.x-origin.x);
-  // Keep the native handle's events. Extend its hit area rather than installing a new click handler.
-  // Restore exactly the previous hit area when disabled or when leaving the layer.
+  if(rec&&(rec.signature!==signature||rec.overlay.destroyed||rec.overlay.parent!==h.parent)){removeRecord(h);rec=null;}
+  if(!rec)rec=createRecord(h,key,config,signature,object);
+  if(!rec?.ready)return;
+  // Sibling overlay preserves the original handle's event target and allows its dot to be transparent.
+  const origin=h.toGlobal(new PIXI.Point(0,0)),unit=h.toGlobal(new PIXI.Point(1,0));
+  const parent=h.parent,p=parent.toLocal(origin);
+  const axis=parent.toGlobal(new PIXI.Point(p.x+1,p.y));
+  const scale=Math.hypot(axis.x-origin.x,axis.y-origin.y)||1;
+  rec.overlay.position.set(p.x,p.y);
+  rec.overlay.scale.set(localScale(config.size,scale));
+  rec.overlay.rotation=-Math.atan2(axis.y-origin.y,axis.x-origin.x);
+  nativeAppearance(rec.icon,{background:config.nativeBackground,highlight:!!(h.hovered||object.hover||object.controlled),opacity:config.opacity});
+  rec.overlay.visible=true;
+  // Alpha does not change hit testing in the Pixi event system. Do not disable visible,
+  // renderable or eventMode on the native handle, and restore alpha when leaving the layer.
+  if(!rec.hidden||h.alpha!==0)rec.originalAlpha=h.alpha;
+  h.alpha=0;rec.hidden=true;
+  const handleScale=Math.hypot(unit.x-origin.x,unit.y-origin.y)||1;
+  const size=localScale(config.size,handleScale);
   if(h.hitArea!==rec.hitArea)rec.originalHitArea=h.hitArea;
   if(rec.size!==size||h.hitArea!==rec.hitArea){
     const original=rec.originalHitArea,radius=16*size;
@@ -129,7 +131,7 @@ function sync(){
   }catch(error){clear();if(!warned){warned=true;console.warn(ID,'Classic marker could not be drawn; native controls retained.',error);}}
 }
 function schedule(){if(frame)return;frame=requestAnimationFrame(()=>{frame=0;sync();});}
-function stop(){if(timer)clearInterval(timer);timer=null;if(frame)cancelAnimationFrame(frame);frame=0;clear();generation++;textures.clear();}
+function stop(){if(timer)clearInterval(timer);timer=null;if(frame)cancelAnimationFrame(frame);frame=0;clear();failed=new WeakSet();}
 function start(){stop();if(!game.user.isGM)return;schedule();timer=setInterval(()=>{if(canvas.ready&&(records.size||canvas.activeLayer===canvas.lighting||canvas.activeLayer===canvas.sounds))schedule();},200);}
 if(globalThis.Hooks){
   Hooks.once('init',()=>{
@@ -138,7 +140,7 @@ if(globalThis.Hooks){
     register('sounds',{name:'Classic Sound Icons',hint:'Show classic speaker icons on the Ambient Sounds layer (GM only).',type:Boolean});
     register('size',{name:'Icon Size',hint:'Size in screen pixels, independent of canvas zoom.',type:Number,range:{min:16,max:96,step:2}});
     register('color',{name:'Icon Color',hint:'Hex color, e.g. #ffffff or #ffd65a.',type:String});
-    register('background',{name:'Icon Background',hint:'Show a dark square behind the icon. Without it, the native center dot can remain visible.',type:Boolean});
+    register('nativeBackground',{name:'Native Icon Background',hint:'Optional original Foundry ControlIcon background. Off by default; no custom black square.',type:Boolean});
     register('opacity',{name:'Icon Opacity',type:Number,range:{min:.25,max:1,step:.05}});
   });
   Hooks.on('canvasReady',start);Hooks.on('canvasTearDown',stop);
