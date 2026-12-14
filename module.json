@@ -1,0 +1,22 @@
+{
+  "id": "averis-classic-icons",
+  "title": "Averis Classic Icons",
+  "description": "Classic light and sound markers for the Foundry VTT v14 editing layers. GM-only, visual-only, system independent.",
+  "version": "1.0.0",
+  "authors": [
+    {
+      "name": "Averis"
+    }
+  ],
+  "compatibility": {
+    "minimum": "14",
+    "verified": "14",
+    "maximum": "14"
+  },
+  "esmodules": [
+    "scripts/main.mjs"
+  ],
+  "url": "https://github.com/Daikaze/Light",
+  "manifest": "https://raw.githubusercontent.com/Daikaze/Light/main/module.json",
+  "download": "https://raw.githubusercontent.com/Daikaze/Light/main/dist/averis-classic-icons-1.0.0.zip"
+}

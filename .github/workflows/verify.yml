@@ -1,0 +1,25 @@
+name: Verify module
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check scripts/main.mjs && node --test tests/*.test.mjs
+      - name: Verify installable ZIP
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, zipfile
+          m=json.loads(pathlib.Path("module.json").read_text())
+          p=m["download"].split("/main/")[-1]
+          with zipfile.ZipFile(p) as z:
+              assert z.testzip() is None
+              for name in ["module.json","scripts/main.mjs","README.md","tests/module.test.mjs"]:
+                  assert z.read(name)==pathlib.Path(name).read_bytes(), name
+          PY
